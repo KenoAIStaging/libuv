@@ -104,6 +104,77 @@ static void touch_file(const char* name, unsigned int size) {
 }
 
 
+#ifdef __linux__
+/* Reads at most `size` bytes. Returns the number of bytes, or an error. */
+static int read_file(const char* path, char* data, size_t size) {
+  uv_os_fd_t file;
+  uv_fs_t req;
+  uv_buf_t buf;
+  size_t n;
+  int r;
+
+  r = uv_fs_open(NULL, &req, path, UV_FS_O_RDONLY, 0, NULL);
+  file = (uv_os_fd_t) req.result;
+  uv_fs_req_cleanup(&req);
+  if (r < 0)
+    return r;
+
+  for (n = 0; n < size; n += r) {
+    buf = uv_buf_init(data + n, size - n);
+    r = uv_fs_read(NULL, &req, file, &buf, 1, -1, NULL);
+    uv_fs_req_cleanup(&req);
+    if (r <= 0)
+      break;
+  }
+
+  ASSERT_OK(uv_fs_close(NULL, &req, file, NULL));
+  uv_fs_req_cleanup(&req);
+
+  return r < 0 ? r : (int) n;
+}
+#endif
+
+
+/* Files in procfs and sysfs don't contain as many bytes as stat() says. */
+TEST_FS_IMPL(fs_copyfile_wrong_size) {
+#ifdef __linux__
+  static const char* const files[] = {
+    "/proc/version",                   /* st_size is zero. */
+    "/sys/devices/system/cpu/online",  /* st_size is the size of a page. */
+  };
+  static char expected[65536];
+  static char actual[65536];
+  uv_fs_t req;
+  size_t i;
+  int copied;
+  int n;
+
+  copied = 0;
+  for (i = 0; i < ARRAY_SIZE(files); i++) {
+    n = read_file(files[i], expected, sizeof(expected));
+    if (n <= 0)
+      continue;  /* Not available, e.g., in a container. */
+
+    unlink(dst);
+    ASSERT_OK(uv_fs_copyfile(NULL, &req, files[i], dst, 0, NULL));
+    uv_fs_req_cleanup(&req);
+
+    ASSERT_EQ(n, read_file(dst, actual, sizeof(actual)));
+    ASSERT_MEM_EQ(expected, actual, n);
+    copied++;
+  }
+
+  unlink(dst);
+  if (copied == 0)
+    RETURN_SKIP("No suitable file in /proc or /sys.");
+
+  return 0;
+#else
+  RETURN_SKIP("Linux only.");
+#endif
+}
+
+
 TEST_FS_IMPL(fs_copyfile) {
   const char src[] = "test_file_src";
   uv_loop_t* loop;

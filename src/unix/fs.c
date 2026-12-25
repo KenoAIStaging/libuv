@@ -1346,6 +1346,7 @@ static int uv__fs_copyfile(uv_fs_t* req) {
   off_t in_offset;
   off_t bytes_written;
   size_t bytes_chunk;
+  int unknown_size;
 
   dstfd = -1;
 
@@ -1486,19 +1487,43 @@ static int uv__fs_copyfile(uv_fs_t* req) {
 
   bytes_to_send = src_statsbuf.st_size;
   in_offset = 0;
-  while (bytes_to_send != 0) {
+
+  /* Files in procfs and some of those in sysfs have a size of zero although
+   * they are not empty. Copy such a file until its end.
+   */
+  unknown_size = (bytes_to_send == 0 && S_ISREG(src_statsbuf.st_mode));
+
+  while (unknown_size || bytes_to_send != 0) {
     bytes_chunk = UV__IO_MAX_BYTES;
-    if (bytes_to_send < (off_t) bytes_chunk)
+    if (!unknown_size && bytes_to_send < (off_t) bytes_chunk)
       bytes_chunk = bytes_to_send;
     bytes_written = uv_fs_sendfile(NULL, &fs_req, dstfd, srcfd, in_offset, bytes_chunk, NULL);
     uv_fs_req_cleanup(&fs_req);
+
+    /* Zero should mean the end of the file, but copy_file_range() also returns
+     * it for files in procfs on Linux 5.3 to 5.18, and sendfile() is reported
+     * to do so on GPFS. Only believe it if a plain read agrees.
+     */
+    if (bytes_written == 0) {
+      bytes_written = uv__fs_sendfile_emul(&fs_req);
+      if (bytes_written < 0)
+        bytes_written = UV__ERR(errno);
+    }
 
     if (bytes_written < 0) {
       err = bytes_written;
       break;
     }
 
-    bytes_to_send -= bytes_written;
+    /* The end can come before st_size bytes: most files in sysfs have the size
+     * of a page, whatever they contain, and any file can be truncated while it
+     * is being copied.
+     */
+    if (bytes_written == 0)
+      break;
+
+    if (!unknown_size)
+      bytes_to_send -= bytes_written;
     in_offset += bytes_written;
   }
 
