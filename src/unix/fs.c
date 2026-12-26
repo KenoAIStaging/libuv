@@ -958,7 +958,9 @@ static int uv__fs_sendfile_emul(uv_fs_t* req) {
    *    mean data loss: we've read data but now we can't write it out.
    *
    * We try to use pread() and fall back to regular read() if the source fd
-   * doesn't support positional reads, for example when it's a pipe fd.
+   * doesn't support positional reads, for example when it's a pipe fd. Don't
+   * do that for other errors: read() starts at the file position, not at the
+   * requested offset, and would return the wrong data.
    *
    * If we get EAGAIN when writing to the target fd, we poll() on it until
    * it becomes writable again.
@@ -989,7 +991,7 @@ static int uv__fs_sendfile_emul(uv_fs_t* req) {
       goto out;
 
     if (nread == -1) {
-      if (use_pread && nsent == 0 && (errno == EIO || errno == ESPIPE)) {
+      if (use_pread && nsent == 0 && errno == ESPIPE) {
         use_pread = 0;
         continue;
       }

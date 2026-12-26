@@ -1479,6 +1479,41 @@ TEST_FS_IMPL(fs_async_sendfile) {
 }
 
 
+/* A read error must be reported, and not be answered with the bytes at the file
+ * position.
+ */
+TEST_IMPL(fs_sendfile_read_error) {
+#ifdef __linux__
+  static const char data[] = "these are not the requested bytes";
+  uv_os_fd_t fds[2];
+  uv_fs_t req;
+  int fd;
+
+  fd = open("/proc/self/mem", O_RDONLY);
+  if (fd == -1)
+    RETURN_SKIP("/proc/self/mem is not available.");
+
+  /* Nothing is mapped at address 0, so a read at offset 0 fails with EIO, but
+   * one at the file position works.
+   */
+  ASSERT_NE(-1, lseek(fd, (off_t) (uintptr_t) data, SEEK_SET));
+
+  ASSERT_OK(uv_pipe(fds, 0, 0));
+  ASSERT_EQ(UV_EIO,
+            uv_fs_sendfile(NULL, &req, fds[1], fd, 0, sizeof(data), NULL));
+  uv_fs_req_cleanup(&req);
+
+  ASSERT_OK(close(fds[0]));
+  ASSERT_OK(close(fds[1]));
+  ASSERT_OK(close(fd));
+
+  return 0;
+#else
+  RETURN_SKIP("Linux only.");
+#endif
+}
+
+
 TEST_FS_IMPL(fs_async_sendfile_nodata) {
   return test_sendfile(NULL, sendfile_nodata_cb, 0);
 }
